@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -30,7 +30,7 @@ def test_verification_expiry_escalates_once_and_audits() -> None:
         title="Waste",
         description="Road",
         lifecycle_status="AWAITING_CITIZEN_VERIFICATION",
-        citizen_verification_due_at=datetime.utcnow() - timedelta(seconds=1),
+        citizen_verification_due_at=datetime.now(timezone.utc) - timedelta(seconds=1),
     )
     repository.save_incident(incident)
     worker = VerificationExpiryWorker(repository)
@@ -160,3 +160,36 @@ def test_incident_at_exact_deadline_is_escalated_while_others_untouched() -> Non
     assert closed_past_due.lifecycle_status == "CLOSED"
     assert len(repository.audits) == 1
     assert repository.audits[0].entity_id == exact_due.id
+
+
+@pytest.mark.parametrize("now_tz", [None, timezone.utc])
+@pytest.mark.parametrize(
+    "due_tz", [None, timezone.utc, timezone(timedelta(hours=5, minutes=30))]
+)
+@pytest.mark.parametrize("offset_seconds, expected_changed", [(-1, 1), (0, 1), (1, 0)])
+def test_verification_expiry_handles_naive_and_aware_deadlines(
+    now_tz: timezone | None,
+    due_tz: timezone | None,
+    offset_seconds: int,
+    expected_changed: int,
+) -> None:
+    repository = InMemoryRepository()
+    aware_now = FIXED_NOW.replace(tzinfo=timezone.utc)
+    now = aware_now if now_tz is not None else FIXED_NOW
+    due_utc = aware_now + timedelta(seconds=offset_seconds)
+    due_at = (
+        due_utc.astimezone(due_tz)
+        if due_tz is not None
+        else due_utc.replace(tzinfo=None)
+    )
+    incident = _make_incident(due_at=due_at)
+    repository.save_incident(incident)
+
+    worker = VerificationExpiryWorker(repository)
+    assert worker.run_once(now=now) == expected_changed
+    assert incident.lifecycle_status == (
+        "AWAITING_ADMIN_REVIEW" if expected_changed else "AWAITING_CITIZEN_VERIFICATION"
+    )
+    assert len(repository.audits) == expected_changed
+    if expected_changed:
+        assert repository.audits[0].details["due_at"] == due_at.isoformat()
