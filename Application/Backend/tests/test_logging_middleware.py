@@ -225,9 +225,10 @@ async def test_invalid_request_ids_fall_back_to_generated_uuid(
     app = RequestLoggingMiddleware(RecordingApp(status_code=200))
     with caplog.at_level(logging.INFO, logger="safaios.request"):
         sent = await invoke(app, make_raw_scope(raw_request_id))
-    generated = response_header(sent, b"x-request-id").decode()
+    header_bytes = response_header(sent, b"x-request-id")
+    generated = header_bytes.decode()
     assert_generated_uuid(generated)
-    assert raw_request_id not in sent[0]["headers"][-1][1]
+    assert raw_request_id not in header_bytes
     records = structured_records(caplog)
     assert len(records) == 1
     assert records[0]["request_id"] == generated
